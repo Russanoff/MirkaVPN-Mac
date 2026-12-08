@@ -1,0 +1,192 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>МиркаВПН</title>
+<link rel="icon" href="/logo.png">
+<style>
+  :root { --bg:#08131F; --card:#0E2236; --ghost:#14304A; --btn:#1B5E7B; --text:#E8F1F7; --muted:#8AA4BA; --dim:#5F7C96;
+          --off:#3A5A78; --conn:#3A78C2; --on:#2A9BA6; --warn:#F2B34A; --err:#EF6B6B; }
+  * { box-sizing: border-box; }
+  html, body { margin:0; height:100%; background:var(--bg); color:var(--text);
+               font: 15px -apple-system, BlinkMacSystemFont, "Helvetica Neue", sans-serif; -webkit-user-select:none; user-select:none; }
+  .wrap { max-width:400px; margin:0 auto; padding:26px 22px; display:flex; flex-direction:column; align-items:center; min-height:100%; }
+  .logo { width:150px; margin-top:6px; }
+  h1 { font-size:26px; margin:6px 0 4px; }
+  .muted { color:var(--muted); } .dim { color:var(--dim); font-size:13px; }
+  .err { color:var(--err); min-height:20px; margin-top:10px; text-align:center; }
+  input { width:100%; background:var(--card); color:var(--text); border:1px solid var(--ghost); border-radius:10px;
+          padding:14px; font-size:22px; text-align:center; outline:none; -webkit-user-select:text; user-select:text; }
+  input.small { font-size:14px; }
+  input:focus { border-color:var(--btn); }
+  button.b { width:100%; border:0; border-radius:10px; padding:13px; margin-top:10px; font-size:15px; cursor:pointer;
+             background:var(--btn); color:var(--text); }
+  button.g { background:var(--ghost); }
+  button.link { background:none; border:0; color:var(--muted); cursor:pointer; font-size:14px; margin-top:14px; text-decoration:underline; }
+  button:disabled { opacity:.6; cursor:default; }
+  .pick { width:100%; margin-top:18px; position:relative; }
+  .pick button { width:100%; background:var(--card); color:var(--text); border:1px solid var(--ghost); border-radius:10px; padding:12px;
+                 font-size:15px; cursor:pointer; }
+  .menu { position:absolute; left:0; right:0; top:100%; margin-top:4px; background:var(--card); border:1px solid var(--ghost);
+          border-radius:10px; max-height:340px; overflow:auto; z-index:5; display:none; }
+  .menu div { padding:11px 14px; cursor:pointer; } .menu div:hover { background:var(--ghost); }
+  .menu div.sel { color:var(--on); }
+  .power { width:190px; height:190px; border-radius:50%; margin:30px 0 18px; border:7px solid var(--off); background:var(--card);
+           display:flex; align-items:center; justify-content:center; cursor:pointer; transition:border-color .3s, box-shadow .3s; }
+  .power svg { width:74px; height:74px; stroke:var(--off); transition:stroke .3s; }
+  .power.on { border-color:var(--on); box-shadow:0 0 38px rgba(42,155,166,.35); } .power.on svg { stroke:var(--on); }
+  .power.connecting { border-color:var(--conn); animation:pulse 1.2s infinite; } .power.connecting svg { stroke:var(--conn); }
+  @keyframes pulse { 50% { box-shadow:0 0 30px rgba(58,120,194,.45); } }
+  .status { font-size:20px; font-weight:600; text-align:center; }
+  .line { color:var(--muted); margin-top:6px; min-height:20px; text-align:center; }
+  .days { margin-top:14px; min-height:20px; }
+  .row { display:flex; gap:10px; width:100%; margin-top:20px; } .row button { margin-top:0; }
+  pre { white-space:pre-wrap; word-break:break-all; font-size:11px; color:#C2D6E4; background:var(--card); padding:10px; border-radius:8px;
+        max-height:60vh; overflow:auto; width:100%; -webkit-user-select:text; user-select:text; }
+</style>
+</head>
+<body>
+<div class="wrap" id="app"><p class="muted" style="margin-top:40vh">Загрузка…</p></div>
+<script>
+let key = '';
+const m = location.hash.match(/k=([0-9a-f]+)/);
+if (m) { key = m[1]; localStorage.setItem('k', key); history.replaceState(null, '', '/'); } else { key = localStorage.getItem('k') || ''; }
+
+async function api(path, body) {
+  const r = await fetch('/api/' + path, { method: body === undefined ? 'GET' : 'POST', headers: { 'X-Key': key, 'Content-Type': 'application/json' },
+                                          body: body === undefined ? undefined : JSON.stringify(body) });
+  if (r.status === 401) throw new Error('nokey');
+  return path === 'log' ? r.text() : r.json();
+}
+const $ = s => document.querySelector(s);
+const esc = s => String(s ?? '').replace(/[&<>"]/g, c => ({ '&':'&amp;', '<':'&lt;', '>':'&gt;', '"':'&quot;' }[c]));
+let st = null, screen = '', busy = false, menuOpen = false;
+
+function render() {
+  if (screen === 'log' || screen === 'gone') return;
+  const want = !st.logged_in ? 'login' : 'main';
+  if (want !== screen) { screen = want; want === 'login' ? drawLogin(false) : drawMain(); }
+  if (screen === 'main') updateMain();
+}
+
+function drawLogin(linkMode) {
+  $('#app').innerHTML = `
+    <img class="logo" src="/logo.png" alt="">
+    <h1>МиркаВПН</h1>
+    <p class="muted" style="margin:0 0 24px">${linkMode ? 'Вставьте ссылку подписки' : 'Войдите по коду из бота'}</p>
+    ${linkMode ? '<input id="inp" class="small" placeholder="https://…/subs/…" autocomplete="off">'
+               : '<input id="inp" placeholder="1234-5678" inputmode="numeric" autocomplete="off">'}
+    <div class="err" id="msg"></div>
+    <button class="b" id="go">Войти</button>
+    ${linkMode ? '' : '<button class="b g" id="bot">Получить код в боте</button>'}
+    <button class="link" id="alt">${linkMode ? 'Войти по коду из бота' : 'Войти по ссылке подписки (без Telegram)'}</button>
+    <p class="dim" style="margin-top:26px;text-align:center">${linkMode ? 'Ссылка есть в боте и на странице пробного доступа.' :
+      'В боте: кнопка «📱 Приложение» → «🔑 Получить код входа».'}</p>`;
+  $('#inp').focus();
+  const go = async () => {
+    const v = $('#inp').value.trim(); if (!v || busy) return;
+    busy = true; $('#go').disabled = true; $('#msg').textContent = 'Проверяю…';
+    try {
+      const r = await api('login', linkMode ? { link: v } : { code: v });
+      if (r.error) $('#msg').textContent = r.error; else { $('#msg').textContent = ''; await refresh(); }
+    } catch (e) { $('#msg').textContent = 'Служба не отвечает'; }
+    busy = false; const b = $('#go'); if (b) b.disabled = false;
+  };
+  $('#go').onclick = go;
+  $('#inp').onkeydown = e => { if (e.key === 'Enter') go(); };
+  $('#alt').onclick = () => drawLogin(!linkMode);
+  if (!linkMode) $('#bot').onclick = () => window.open(st.bot, '_blank');
+}
+
+const POWER = '<svg viewBox="0 0 24 24" fill="none" stroke-width="2.2" stroke-linecap="round"><path d="M12 3v8"/><path d="M6.4 6.6a8 8 0 1 0 11.2 0"/></svg>';
+
+function drawMain() {
+  $('#app').innerHTML = `
+    <img class="logo" src="/logo.png" alt="" style="width:110px">
+    <div class="pick"><button id="pickBtn"></button><div class="menu" id="menu"></div></div>
+    <div class="power" id="power">${POWER}</div>
+    <div class="status" id="status"></div>
+    <div class="line" id="line"></div>
+    <div class="days" id="days"></div>
+    <div class="row"><button class="b g" id="cab">Личный кабинет</button><button class="b g" id="logb">Журнал</button></div>
+    <div class="row" style="margin-top:10px"><button class="b g" id="out">Выйти</button><button class="b g" id="del">Удалить с Mac</button></div>
+    <p class="dim" style="margin-top:22px">МиркаВПН для Mac · ${esc(st.version)}</p>`;
+  $('#power').onclick = async () => {
+    if (busy) return; busy = true;
+    try { await api(st.status === 'off' ? 'connect' : 'disconnect', {}); } catch (e) {}
+    busy = false; refresh();
+  };
+  $('#pickBtn').onclick = e => { e.stopPropagation(); menuOpen = !menuOpen; drawMenu(); };
+  document.onclick = () => { if (menuOpen) { menuOpen = false; drawMenu(); } };
+  $('#cab').onclick = async () => {
+    try { const r = await api('cabinet', {}); if (r.url) window.open(r.url, '_blank'); else alert(r.error); } catch (e) {}
+  };
+  $('#logb').onclick = showLog;
+  $('#out').onclick = async () => { if (confirm('Выйти из аккаунта? VPN отключится.')) { await api('logout', {}); refresh(); } };
+  $('#del').onclick = async () => {
+    if (!confirm('Удалить МиркаВПН с этого Mac? VPN отключится, служба и настройки будут удалены. Само приложение потом перетащите в Корзину.')) return;
+    screen = 'gone';
+    try { await api('uninstall', {}); } catch (e) {}
+    $('#app').innerHTML = '<p class="muted" style="margin-top:40vh;text-align:center">МиркаВПН удалён. Окно можно закрыть, а приложение перетащить в Корзину.</p>';
+  };
+}
+
+function labelFor(tag) {
+  if (!tag) return '⚡ Авто';
+  const s = (st.servers || []).find(x => x.tag === tag); return s ? s.label : '⚡ Авто';
+}
+
+function drawMenu() {
+  const menu = $('#menu'); if (!menu) return;
+  menu.style.display = menuOpen ? 'block' : 'none';
+  if (!menuOpen) return;
+  const items = [{ tag: '', label: '⚡ Авто — самый быстрый рабочий' }, ...(st.servers || [])];
+  menu.innerHTML = items.map(i => `<div data-tag="${esc(i.tag)}" class="${i.tag === st.server ? 'sel' : ''}">${esc(i.label)}</div>`).join('');
+  menu.querySelectorAll('div').forEach(el => el.onclick = async e => {
+    e.stopPropagation(); menuOpen = false; drawMenu();
+    st.server = el.dataset.tag; st.line = ''; updateMain();
+    if (st.status === 'on') $('#line').textContent = 'Переключаю…';
+    try { await api('server', { tag: el.dataset.tag }); } catch (e) {}
+    refresh();
+  });
+}
+
+function updateMain() {
+  if (!$('#power')) return;
+  $('#pickBtn').textContent = labelFor(st.server) + '  ▾';
+  $('#power').className = 'power ' + st.status;
+  const failed = st.status === 'off' && st.error;
+  $('#status').textContent = st.status === 'on' ? 'Подключено' : st.status === 'connecting' ? 'Подключение…' : (st.error || 'Отключено');
+  $('#status').style.color = failed ? 'var(--err)' : '';
+  $('#status').style.fontSize = failed ? '15px' : '';
+  if (st.status !== 'on') $('#line').textContent = '';
+  else if (st.line) $('#line').textContent = st.line;
+  else if ($('#line').textContent === '') $('#line').textContent = '…';
+  const me = st.me, days = $('#days');
+  if (!me) days.textContent = '';
+  else if (!me.active) { days.textContent = 'Подписка закончилась — продлите в боте'; days.style.color = 'var(--warn)'; }
+  else { days.textContent = me.ends_at ? `Подписка: ещё ${me.days_left} дн.` : 'Подписка активна'; days.style.color = 'var(--muted)'; }
+}
+
+async function showLog() {
+  screen = 'log';
+  $('#app').innerHTML = `<h1 style="font-size:20px">Журнал</h1><pre id="pre">Загрузка…</pre>
+    <div class="row"><button class="b g" id="copy">Скопировать</button><button class="b" id="back">Назад</button></div>`;
+  const t = await api('log'); $('#pre').textContent = t; $('#pre').scrollTop = 1e9;
+  $('#copy').onclick = () => navigator.clipboard.writeText(t);
+  $('#back').onclick = () => { screen = ''; render(); };
+}
+
+async function refresh() {
+  if (screen === 'gone') return;
+  try { st = await api('state'); render(); }
+  catch (e) {
+    if (e.message === 'nokey') $('#app').innerHTML = '<p class="muted" style="margin-top:40vh;text-align:center">Откройте МиркаВПН значком приложения.</p>';
+    else if (!st) $('#app').innerHTML = '<p class="muted" style="margin-top:40vh;text-align:center">Служба МиркаВПН не отвечает.<br>Откройте приложение заново.</p>';
+  }
+}
+refresh(); setInterval(refresh, 2000);
+</script>
+</body>
+</html>

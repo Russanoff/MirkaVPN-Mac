@@ -1,0 +1,6 @@
+#!/bin/sh
+# Значок приложения: запускает программу для своего процессора (Apple Silicon или Intel).
+R="$(cd "$(dirname "$0")/../Resources" && pwd)"
+A=amd64
+[ "$(sysctl -n hw.optional.arm64 2>/dev/null)" = "1" ] && A=arm64
+exec "$R/mirka-$A" ui "$R"
