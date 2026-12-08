@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -17,7 +18,7 @@ func runUI(res string) {
 		exe, _ := os.Executable()
 		res = filepath.Dir(exe)
 	}
-	if daemonVersion() != Version {
+	if daemonVersion(uiPort()) != Version {
 		if err := install(res); err != nil {
 			alert("Не удалось установить службу МиркаВПН: " + err.Error())
 			os.Exit(1)
@@ -25,7 +26,7 @@ func runUI(res string) {
 		ok := false
 		for i := 0; i < 30 && !ok; i++ {
 			time.Sleep(500 * time.Millisecond)
-			ok = daemonVersion() == Version
+			ok = daemonVersion(uiPort()) == Version
 		}
 		if !ok {
 			alert("Служба МиркаВПН не запустилась. Попробуйте открыть приложение ещё раз.")
@@ -37,12 +38,22 @@ func runUI(res string) {
 		alert("Нет доступа к службе МиркаВПН: " + err.Error())
 		os.Exit(1)
 	}
-	openWindow(fmt.Sprintf("http://127.0.0.1:%d/#k=%s", UIPort, strings.TrimSpace(string(key))))
+	openWindow(fmt.Sprintf("http://127.0.0.1:%d/#k=%s", uiPort(), strings.TrimSpace(string(key))))
 }
 
-func daemonVersion() string {
+// uiPort: порт окна управления, который выбрала служба (0 - служба ещё не записала).
+func uiPort() int {
+	b, _ := os.ReadFile(filepath.Join(Dir, "ui.port"))
+	p, _ := strconv.Atoi(strings.TrimSpace(string(b)))
+	return p
+}
+
+func daemonVersion(port int) string {
+	if port == 0 {
+		return ""
+	}
 	c := http.Client{Timeout: 2 * time.Second}
-	r, err := c.Get(fmt.Sprintf("http://127.0.0.1:%d/api/version", UIPort))
+	r, err := c.Get(fmt.Sprintf("http://127.0.0.1:%d/api/version", port))
 	if err != nil {
 		return ""
 	}

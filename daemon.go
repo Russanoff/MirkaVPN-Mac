@@ -11,12 +11,14 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -39,20 +41,23 @@ type meInfo struct {
 }
 
 type daemon struct {
-	mu      sync.Mutex
-	st      savedState
-	status  string // off | connecting | on
-	errMsg  string
-	line    string // «🇳🇱 Нидерланды · 45 мс»
-	me      *meInfo
-	meAt    time.Time
-	config  []byte // последний конфиг с сервера
-	cmd     *exec.Cmd
-	done    chan struct{} // закрывается, когда процесс ядра завершился
-	gen     int // номер подключения: всё, что запущено для старого подключения, само останавливается
-	secret  string
-	uiKey   string
-	recheck chan struct{}
+	mu        sync.Mutex
+	st        savedState
+	status    string // off | connecting | on
+	errMsg    string
+	line      string // «🇳🇱 Нидерланды · 45 мс»
+	me        *meInfo
+	meAt      time.Time
+	config    []byte // последний конфиг с сервера
+	cmd       *exec.Cmd
+	done      chan struct{} // закрывается, когда процесс ядра завершился
+	gen       int           // номер подключения: всё, что запущено для старого подключения, само останавливается
+	secret    string
+	uiPort    int
+	apiPort   int // локальное API ядра (clash_api), свободный порт на каждое подключение
+	probePort int // вход ядра для проверки «идёт ли интернет»
+	uiKey     string
+	recheck   chan struct{}
 }
 
 var d *daemon
@@ -98,8 +103,19 @@ func runDaemon() {
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("/", d.handle)
-	srv := &http.Server{Addr: fmt.Sprintf("127.0.0.1:%d", UIPort), Handler: mux, ReadHeaderTimeout: 10 * time.Second}
-	log.Fatal(srv.ListenAndServe())
+	var ln net.Listener
+	for p := UIPortMin; p < UIPortMin+100 && ln == nil; p++ {
+		if l, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", p)); err == nil {
+			ln, d.uiPort = l, p
+		}
+	}
+	if ln == nil {
+		log.Fatal("нет свободного порта для окна управления")
+	}
+	_ = os.WriteFile(filepath.Join(Dir, "ui.port"), []byte(strconv.Itoa(d.uiPort)), 0o644)
+	log.Printf("окно управления: порт %d", d.uiPort)
+	srv := &http.Server{Handler: mux, ReadHeaderTimeout: 10 * time.Second}
+	log.Fatal(srv.Serve(ln))
 }
 
 func loadOrCreateKey() string {
@@ -110,6 +126,16 @@ func loadOrCreateKey() string {
 	k := randHex(24)
 	_ = os.WriteFile(p, []byte(k), 0o644) // читает значок приложения (пользователь); с ключом - только этот компьютер
 	return k
+}
+
+// freePort: свободный порт на 127.0.0.1, который сейчас никем не занят.
+func freePort() int {
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return 0
+	}
+	defer l.Close()
+	return l.Addr().(*net.TCPAddr).Port
 }
 
 func randHex(n int) string {
@@ -261,7 +287,7 @@ func (d *daemon) setStatus(s, errMsg string) {
 }
 
 // buildRunConfig: конфиг с сервера + то, что нужно на компьютере (туннель, локальное API, вход для проверки).
-func buildRunConfig(raw []byte, server, secret string) ([]byte, error) {
+func buildRunConfig(raw []byte, server, secret string, apiPort, probePort int) ([]byte, error) {
 	var c map[string]any
 	if err := json.Unmarshal(raw, &c); err != nil {
 		return nil, err
@@ -276,7 +302,7 @@ func buildRunConfig(raw []byte, server, secret string) ([]byte, error) {
 	if devMode { // проверка без root: вместо туннеля локальный прокси
 		ins = []any{map[string]any{"type": "mixed", "tag": "mixed-in", "listen": "127.0.0.1", "listen_port": 20809}}
 	}
-	ins = append(ins, map[string]any{"type": "mixed", "tag": "probe-in", "listen": "127.0.0.1", "listen_port": ProbePort})
+	ins = append(ins, map[string]any{"type": "mixed", "tag": "probe-in", "listen": "127.0.0.1", "listen_port": probePort})
 	c["inbounds"] = ins
 	outs, _ := c["outbounds"].([]any)
 	tags := map[string]bool{}
@@ -304,7 +330,7 @@ func buildRunConfig(raw []byte, server, secret string) ([]byte, error) {
 	}
 	c["log"] = map[string]any{"level": "info", "timestamp": true, "output": filepath.Join(Dir, "box.log")}
 	c["experimental"] = map[string]any{"clash_api": map[string]any{
-		"external_controller": fmt.Sprintf("127.0.0.1:%d", APIPort), "secret": secret}}
+		"external_controller": fmt.Sprintf("127.0.0.1:%d", apiPort), "secret": secret}}
 	return json.Marshal(c)
 }
 
@@ -355,7 +381,15 @@ func (d *daemon) connect() {
 		log.Printf("сервер не ответил (%v), беру сохранённый список серверов", err)
 	}
 	secret := randHex(16)
-	run, err := buildRunConfig(raw, server, secret)
+	apiPort, probePort := freePort(), freePort()
+	for probePort == apiPort {
+		probePort = freePort()
+	}
+	if apiPort == 0 || probePort == 0 {
+		fail("Нет свободных портов на компьютере")
+		return
+	}
+	run, err := buildRunConfig(raw, server, secret, apiPort, probePort)
 	if err != nil {
 		fail("Испорченная конфигурация: " + err.Error())
 		return
@@ -373,7 +407,7 @@ func (d *daemon) connect() {
 	}
 	exited := make(chan struct{})
 	d.mu.Lock()
-	d.cmd, d.done, d.secret = cmd, exited, secret
+	d.cmd, d.done, d.secret, d.apiPort, d.probePort = cmd, exited, secret, apiPort, probePort
 	d.mu.Unlock()
 	go func() {
 		_ = cmd.Wait()
@@ -587,7 +621,7 @@ func writeJSON(w http.ResponseWriter, v any) {
 
 func (d *daemon) handle(w http.ResponseWriter, r *http.Request) {
 	// только этот компьютер и только наш адрес (защита от чужих сайтов, подставляющих свой домен на 127.0.0.1)
-	if h := r.Host; h != fmt.Sprintf("127.0.0.1:%d", UIPort) && h != fmt.Sprintf("localhost:%d", UIPort) {
+	if h := r.Host; h != fmt.Sprintf("127.0.0.1:%d", d.uiPort) && h != fmt.Sprintf("localhost:%d", d.uiPort) {
 		http.Error(w, "forbidden", http.StatusForbidden)
 		return
 	}

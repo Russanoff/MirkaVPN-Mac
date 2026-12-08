@@ -22,9 +22,9 @@ const checkBytes = 100 * 1024
 
 func (d *daemon) coreReq(method, path string, body []byte, timeout time.Duration) ([]byte, error) {
 	d.mu.Lock()
-	secret := d.secret
+	secret, port := d.secret, d.apiPort
 	d.mu.Unlock()
-	req, _ := http.NewRequest(method, fmt.Sprintf("http://127.0.0.1:%d%s", APIPort, path), bytes.NewReader(body))
+	req, _ := http.NewRequest(method, fmt.Sprintf("http://127.0.0.1:%d%s", port, path), bytes.NewReader(body))
 	req.Header.Set("Authorization", "Bearer "+secret)
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
@@ -42,7 +42,9 @@ func (d *daemon) coreReq(method, path string, body []byte, timeout time.Duration
 	return b, nil
 }
 
-func (d *daemon) coreGet(path string) ([]byte, error) { return d.coreReq("GET", path, nil, 5*time.Second) }
+func (d *daemon) coreGet(path string) ([]byte, error) {
+	return d.coreReq("GET", path, nil, 5*time.Second)
+}
 
 func (d *daemon) coreSelect(tag string) error {
 	if tag == "" {
@@ -118,8 +120,11 @@ func (d *daemon) candidates() []string {
 
 // realCheck: скачать через VPN 100 КБ. Лёгкая проверка ядра (только заголовки) проходит и тогда,
 // когда провайдер «душит» соединение после первых килобайт, а эта - нет.
-func realCheck() bool {
-	proxy, _ := url.Parse(fmt.Sprintf("http://127.0.0.1:%d", ProbePort))
+func (d *daemon) realCheck() bool {
+	d.mu.Lock()
+	port := d.probePort
+	d.mu.Unlock()
+	proxy, _ := url.Parse(fmt.Sprintf("http://127.0.0.1:%d", port))
 	c := http.Client{Timeout: 12 * time.Second, Transport: &http.Transport{Proxy: http.ProxyURL(proxy), DisableKeepAlives: true}}
 	r, err := c.Get(fmt.Sprintf("https://speed.cloudflare.com/__down?bytes=%d", checkBytes))
 	if err != nil {
@@ -184,7 +189,7 @@ func (d *daemon) guardStep(gen int, bad map[string]time.Time, lastReal *time.Tim
 		return
 	}
 	*lastReal = time.Now()
-	if realCheck() {
+	if d.realCheck() {
 		return
 	}
 	log.Printf("авто: через %s интернет не идёт, ищу рабочий сервер", now)
@@ -208,7 +213,7 @@ func (d *daemon) guardStep(gen int, bad map[string]time.Time, lastReal *time.Tim
 		if d.coreSelect(tag) != nil {
 			continue
 		}
-		if realCheck() {
+		if d.realCheck() {
 			log.Printf("авто: перешли на %s", tag)
 			d.mu.Lock()
 			d.line = ""
